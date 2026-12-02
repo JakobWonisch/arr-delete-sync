@@ -9,6 +9,14 @@
     "owner": "perrin-g",
     "versions": [
       {
+        "checksum": "ce4fa2c6bb37a7800f47286ca2c42ebc",
+        "changelog": "",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/JakobWonisch/arr-delete-sync/releases/download/v1.5.0/ArrDeleteSync_1.5.0.0.zip",
+        "timestamp": "2026-12-02T12:53:54.0000000Z",
+        "version": "1.5.0.0"
+      },
+      {
         "checksum": "034e74105598b3241ca84e1a2a4fb945",
         "changelog": "",
         "targetAbi": "12.0.0.0",
