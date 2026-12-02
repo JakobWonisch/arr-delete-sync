@@ -39,6 +39,16 @@
           <div class="verticalSection">
             <h2>Delete Manager</h2>
             <input is="emby-input" type="text" id="ExcludedLibraryNames" label="Libraries to exclude (comma-separated names, e.g. Discover)" />
+            <label class="emby-checkbox-label" style="display:block; margin-top:0.5em;">
+              <input is="emby-checkbox" type="checkbox" id="AllowNonAdminDeletion" />
+              <span>Allow non-admin users with media deletion rights to delete through this plugin</span>
+            </label>
+            <p style="font-size:0.85em; opacity:0.7; margin-top:0.5em;">
+              When enabled, any user whose Jellyfin account has "Allow media deletion" (per user, optionally restricted to
+              specific libraries under Dashboard → Users) can delete via this plugin at
+              <code>/ArrDeleteSync/ui</code> — the same rules Jellyfin's own delete applies per item.
+              Retry queue, audit log, and these settings stay admin-only.
+            </p>
           </div>
           <button is="emby-button" type="submit" class="raised block" id="SaveButton">
             <span>Save</span>
@@ -76,6 +86,7 @@
             page.querySelector("#CircuitBreakerThreshold").value = config.CircuitBreakerThreshold || 5;
             page.querySelector("#AuditLogRetentionDays").value = config.AuditLogRetentionDays || 15;
             page.querySelector("#ExcludedLibraryNames").value = config.ExcludedLibraryNames || "";
+            page.querySelector("#AllowNonAdminDeletion").checked = !!config.AllowNonAdminDeletion;
             setDirty(false);
             Dashboard.hideLoadingMsg();
           });
@@ -104,6 +115,7 @@
             config.CircuitBreakerThreshold = parseInt(document.getElementById("CircuitBreakerThreshold").value, 10);
             config.AuditLogRetentionDays = parseInt(document.getElementById("AuditLogRetentionDays").value, 10);
             config.ExcludedLibraryNames = document.getElementById("ExcludedLibraryNames").value;
+            config.AllowNonAdminDeletion = document.getElementById("AllowNonAdminDeletion").checked;
             // Plaintext key inputs are sent over the already-authenticated admin API
             // session and encrypted server-side before being written to
             // PluginConfiguration.xml — the browser never sees the encrypted form.
@@ -123,6 +135,14 @@
 
         document.addEventListener("input", function (e) {
           if (DIRTY_TRACKED_FIELDS.indexOf(e.target.id) !== -1) {
+            setDirty(true);
+          }
+        });
+
+        // Checkboxes fire "change", not "input" — tracked separately or toggling
+        // AllowNonAdminDeletion would never mark the form dirty.
+        document.addEventListener("change", function (e) {
+          if (e.target.id === "AllowNonAdminDeletion") {
             setDirty(true);
           }
         });

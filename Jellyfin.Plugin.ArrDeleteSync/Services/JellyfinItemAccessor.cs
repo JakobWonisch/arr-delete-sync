@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.ArrDeleteSync.Models;
 using MediaBrowser.Controller.Entities;
@@ -117,6 +118,16 @@ public class JellyfinItemAccessor : IJellyfinItemAccessor
         {
             return true;
         }
+    }
+
+    // Wraps BaseItem.CanDelete — the same check Jellyfin's own DELETE /Items/{id} endpoint runs —
+    // so the plugin's delete surface honors exactly the same permissions Jellyfin natively
+    // grants: admin, EnableContentDeletion, or EnableContentDeletionFromFolders matching the
+    // item's owning collection folder. Missing item fails closed (nothing deletable anyway).
+    public bool CanUserDelete(Guid itemId, User user)
+    {
+        var item = _libraryManager.GetItemById(itemId);
+        return item != null && item.CanDelete(user);
     }
 
     public string? GetLibraryName(Guid itemId)

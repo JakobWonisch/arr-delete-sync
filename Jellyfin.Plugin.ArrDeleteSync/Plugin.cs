@@ -34,6 +34,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public static Plugin? Instance { get; private set; }
 
+    // Test seam: lets the test suite install/restore the singleton around tests that depend on
+    // configuration (the alternative — widening Instance's setter to public — would let any
+    // consumer clobber it). Visible to the test assembly via InternalsVisibleTo in the csproj.
+    internal static void SetInstance(Plugin? instance) => Instance = instance;
+
     public Services.IApiKeyProtector KeyProtector { get; private set; } = null!;
 
     public IEnumerable<PluginPageInfo> GetPages()
@@ -70,6 +75,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             // the script INSIDE the page div (both here and in configPage.html) and inlining
             // deleteManager's script entirely, removing the external-file/second-PluginPageInfo
             // workaround altogether since it's no longer needed.
+            // Non-admin reachability: jellyfin-web routes all plugin configuration pages through
+            // its admin-gated dashboard app (ConnectionRequired level='admin'), and modern
+            // PluginPageInfo has no user-menu registration — so non-admin users with delete
+            // rights (see the AllowNonAdminDeletion setting) reach this same embedded page via
+            // the plugin's own route instead: GET /ArrDeleteSync/ui. The page is dual-mode: it
+            // uses window.ApiClient when embedded here, and falls back to fetch + the
+            // jellyfin_credentials localStorage session token when served standalone.
             new PluginPageInfo
             {
                 Name = "deleteManager",

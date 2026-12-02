@@ -79,12 +79,12 @@
           Circuit breaker tripped — deletes are disabled until an admin resets it in Settings.
         </div>
 
-        <div class="verticalSection">
+        <div class="verticalSection" id="RetryQueueSection">
           <h2>Retry Queue</h2>
           <div id="RetryQueueList"></div>
         </div>
 
-        <div class="verticalSection">
+        <div class="verticalSection" id="AuditLogSection">
           <h2>Audit Log</h2>
           <div id="AuditLogList"></div>
           <div style="display:flex; align-items:center; gap:1em; margin-top:0.5em;">
@@ -106,8 +106,124 @@
          matching configPage.html's same fix. -->
     <script type="text/javascript">
       (function () {
-        var pluginId = "8f2c1e4a-6b3d-4a9e-9c1a-1a2b3c4d5e6f";
         var breakerTripped = false; // best-effort, reactive only — see note below
+
+        // Dual-context environment shim. This page runs in two places:
+        //  * embedded   — inside jellyfin-web's dashboard (admins), where window.ApiClient and
+        //                 window.Dashboard exist and ApiClient carries the session.
+        //  * standalone — served raw by the plugin at /ArrDeleteSync/ui, for non-admin users
+        //                 whose accounts have media-deletion rights (jellyfin-web gates ALL
+        //                 plugin pages behind its admin-only dashboard app, so there is no other
+        //                 way to reach them). Standalone mode reuses the session token
+        //                 jellyfin-web persists in localStorage ("jellyfin_credentials") and
+        //                 calls the same endpoints with fetch + the X-Emby-Token header.
+        var env = (function () {
+          var embedded = !!(window.ApiClient && ApiClient.getUrl);
+          var cred = null;
+          var apiBase = "";
+          if (!embedded) {
+            try {
+              var all = JSON.parse(localStorage.getItem("jellyfin_credentials") || "null");
+              var servers = (all && all.Servers) || [];
+              for (var i = 0; i < servers.length; i++) {
+                if (servers[i] && servers[i].AccessToken && servers[i].UserId) {
+                  cred = servers[i];
+                  break;
+                }
+              }
+            } catch (e) {
+              cred = null;
+            }
+
+            // The page is served at <base>/ArrDeleteSync/ui — everything before that marker is
+            // the server root (empty for root installs, e.g. "/jellyfin" for base-url setups).
+            var marker = "/ArrDeleteSync/ui";
+            var idx = window.location.href.indexOf(marker);
+            apiBase = idx >= 0 ? window.location.href.substring(0, idx) : window.location.origin;
+          }
+
+          function queryString(params) {
+            var parts = [];
+            for (var key in params) {
+              if (params[key] === undefined || params[key] === null) {
+                continue;
+              }
+              parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(params[key]));
+            }
+            return parts.length ? "?" + parts.join("&") : "";
+          }
+
+          function standaloneRequest(path, options) {
+            var opts = options || {};
+            var headers = { "X-Emby-Token": cred.AccessToken };
+            if (opts.data !== undefined) {
+              headers["Content-Type"] = "application/json";
+            }
+            return fetch(apiBase + path, {
+              method: opts.type || "GET",
+              headers: headers,
+              body: opts.data
+            }).then(function (resp) {
+              if (!resp.ok) {
+                var err = new Error("HTTP " + resp.status);
+                err.status = resp.status;
+                throw err;
+              }
+              return resp.text().then(function (text) {
+                return text ? JSON.parse(text) : null;
+              });
+            });
+          }
+
+          return {
+            hasSession: embedded || !!cred,
+            // JSON call to this plugin's own endpoints.
+            fetchJson: function (path, options) {
+              if (embedded) {
+                return ApiClient.ajax(Object.assign({ url: ApiClient.getUrl("ArrDeleteSync/" + path), dataType: "json" }, options || {}));
+              }
+              return standaloneRequest("/ArrDeleteSync/" + path, options);
+            },
+            // JSON GET against the main Jellyfin API (seasons/episodes lookups).
+            getJson: function (path, params) {
+              if (embedded) {
+                return ApiClient.ajax({ type: "GET", url: ApiClient.getUrl(path, params), dataType: "json" });
+              }
+              return standaloneRequest("/" + path + queryString(params || {}));
+            },
+            getItems: function (params) {
+              var toItems = function (result) { return (result && result.Items) || []; };
+              if (embedded) {
+                return ApiClient.getItems(ApiClient.getCurrentUserId(), params).then(toItems);
+              }
+              return standaloneRequest("/Users/" + cred.UserId + "/Items" + queryString(params)).then(toItems);
+            },
+            getViews: function () {
+              var toItems = function (result) { return (result && result.Items) || []; };
+              if (embedded) {
+                return ApiClient.getUserViews().then(toItems);
+              }
+              return standaloneRequest("/UserViews?userId=" + encodeURIComponent(cred.UserId)).then(toItems);
+            },
+            getCurrentUser: function () {
+              if (embedded) {
+                return ApiClient.getCurrentUser();
+              }
+              return standaloneRequest("/Users/Me");
+            },
+            alert: function (msg) {
+              if (window.Dashboard && Dashboard.alert) {
+                Dashboard.alert(msg);
+              } else {
+                window.alert(msg);
+              }
+            }
+          };
+        })();
+
+        // Resolved once per page init. Retry queue / audit log / followed-series are admin-only
+        // surfaces — hidden and never fetched for non-admin deleters (their endpoints 403).
+        var isAdmin = true;
 
         // null = unscoped (no exclusions configured, or resolution failed/hasn't run yet) --
         // the pre-existing single unscoped getItems call is used in that case. Otherwise holds
@@ -117,9 +233,11 @@
         var includedLibraryIds = null;
 
         function resolveLibraryScope() {
-          return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-            var excluded = (config.ExcludedLibraryNames || "")
-              .split(",")
+          // GET /Plugins/{id}/Configuration is elevation-gated, so the exclusion list comes from
+          // the plugin's own (any-authenticated-user) endpoint instead — otherwise non-admins
+          // could never apply the configured scope.
+          return env.fetchJson("library-scope").then(function (names) {
+            var excluded = (names || [])
               .map(function (name) { return name.trim().toLowerCase(); })
               .filter(function (name) { return name.length > 0; });
 
@@ -128,13 +246,7 @@
               return;
             }
 
-            // NOTE: verify against the live jellyfin-web ApiClient build this ships against --
-            // written to jellyfin-apiclient-javascript's documented shape
-            // (getUserViews(options, userId), both optional, defaulting to the current user)
-            // rather than assumed, but not exercised against a running Jellyfin instance yet
-            // (see this file's own header comment on why live staging verification matters here).
-            return ApiClient.getUserViews().then(function (result) {
-              var views = (result && result.Items) || [];
+            return env.getViews().then(function (views) {
               includedLibraryIds = views
                 .filter(function (view) { return excluded.indexOf((view.Name || "").trim().toLowerCase()) === -1; })
                 .map(function (view) { return view.Id; });
@@ -149,8 +261,7 @@
 
         function fetchItemsAcrossLibraries(itemType) {
           if (includedLibraryIds === null) {
-            return ApiClient.getItems(ApiClient.getCurrentUserId(), { IncludeItemTypes: itemType, Recursive: true })
-              .then(function (result) { return (result && result.Items) || []; });
+            return env.getItems({ IncludeItemTypes: itemType, Recursive: true });
           }
 
           if (includedLibraryIds.length === 0) {
@@ -158,8 +269,7 @@
           }
 
           return Promise.all(includedLibraryIds.map(function (libraryId) {
-            return ApiClient.getItems(ApiClient.getCurrentUserId(), { IncludeItemTypes: itemType, Recursive: true, ParentId: libraryId })
-              .then(function (result) { return (result && result.Items) || []; });
+            return env.getItems({ IncludeItemTypes: itemType, Recursive: true, ParentId: libraryId });
           })).then(function (perLibraryResults) {
             return perLibraryResults.reduce(function (all, items) { return all.concat(items); }, []);
           });
@@ -271,7 +381,7 @@
             renderMoviesList(document.getElementById("MoviesFilter").value);
           }).catch(function (err) {
             console.error(err);
-            Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+            env.alert("Request failed: " + (err.message || "see browser console for details"));
           });
         }
 
@@ -303,7 +413,7 @@
             renderTvList(document.getElementById("TvFilter").value);
           }).catch(function (err) {
             console.error(err);
-            Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+            env.alert("Request failed: " + (err.message || "see browser console for details"));
           });
           loadFollowedSeries();
         }
@@ -314,6 +424,9 @@
         var followedSeries = [];
 
         function loadFollowedSeries() {
+          if (!isAdmin) {
+            return; // followed-series is an admin-only endpoint — section stays hidden
+          }
           fetchJson("followed-series").then(function (followed) {
             followedSeries = followed || [];
             document.getElementById("FollowedSection").style.display = followedSeries.length ? "block" : "none";
@@ -372,7 +485,7 @@
                 fetchJson("stop-following?arrSeriesId=" + series.ArrSeriesId, { type: "POST" }).then(function (outcome) {
                   if (outcome && outcome.Ok) {
                     if (outcome.Message) {
-                      Dashboard.alert(series.Title + ": " + outcome.Message);
+                      env.alert(series.Title + ": " + outcome.Message);
                     }
                     loadFollowedSeries();
                   } else {
@@ -441,17 +554,13 @@
               expandedNodes[series.Id] = true;
               renderTvList(document.getElementById("TvFilter").value);
             } else {
-              ApiClient.ajax({
-                type: "GET",
-                url: ApiClient.getUrl("Shows/" + series.Id + "/Seasons"),
-                dataType: "json"
-              }).then(function (result) {
+              env.getJson("Shows/" + series.Id + "/Seasons").then(function (result) {
                 seasonsCache[series.Id] = (result && result.Items) || [];
                 expandedNodes[series.Id] = true;
                 renderTvList(document.getElementById("TvFilter").value);
               }).catch(function (err) {
                 console.error(err);
-                Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+                env.alert("Request failed: " + (err.message || "see browser console for details"));
               });
             }
           };
@@ -471,17 +580,13 @@
               expandedNodes[season.Id] = true;
               renderTvList(document.getElementById("TvFilter").value);
             } else {
-              ApiClient.ajax({
-                type: "GET",
-                url: ApiClient.getUrl("Shows/" + seriesId + "/Episodes", { seasonId: season.Id }),
-                dataType: "json"
-              }).then(function (result) {
+              env.getJson("Shows/" + seriesId + "/Episodes", { seasonId: season.Id }).then(function (result) {
                 episodesCache[season.Id] = (result && result.Items) || [];
                 expandedNodes[season.Id] = true;
                 renderTvList(document.getElementById("TvFilter").value);
               }).catch(function (err) {
                 console.error(err);
-                Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+                env.alert("Request failed: " + (err.message || "see browser console for details"));
               });
             }
           };
@@ -497,7 +602,7 @@
         }
 
         function fetchJson(path, options) {
-          return ApiClient.ajax(Object.assign({ url: ApiClient.getUrl("ArrDeleteSync/" + path), dataType: "json" }, options || {}));
+          return env.fetchJson(path, options);
         }
 
         // Server stores/serves timestamps as UTC; render them in the viewing browser's own
@@ -530,7 +635,7 @@
         function openBulkConfirm() {
           if (breakerTripped) {
             document.getElementById("BreakerBanner").style.display = "block";
-            Dashboard.alert("Deletes are disabled until an admin resets the circuit breaker in Settings.");
+            env.alert("Deletes are disabled until an admin resets the circuit breaker in Settings.");
             return;
           }
 
@@ -554,7 +659,7 @@
               }
             }).catch(function (err) {
               console.error(err);
-              Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+              env.alert("Request failed: " + (err.message || "see browser console for details"));
               // Dropped from the batch — no resolution object to classify it with, so it goes
               // into neither safeItems nor needsConfirmationItems. Still counts toward
               // resolvedCount so a single failure can't hang the rest of the batch forever.
@@ -883,6 +988,9 @@
         }
 
         function refreshRetryQueue() {
+          if (!isAdmin) {
+            return; // retry-queue is an admin-only endpoint
+          }
           fetchJson("retry-queue").then(function (entries) {
             var list = document.getElementById("RetryQueueList");
             list.innerHTML = "";
@@ -904,7 +1012,7 @@
                   refreshAuditLog(); // a retry that finishes the job adds "Retry — Success"
                 }).catch(function (err) {
                   console.error(err);
-                  Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+                  env.alert("Request failed: " + (err.message || "see browser console for details"));
                 });
               };
               var dismissBtn = document.createElement("button");
@@ -923,7 +1031,7 @@
                 }
                 fetchJson("retry-queue/" + entry.Id + "/dismiss", { type: "POST" }).then(function () { refreshRetryQueue(); refreshAuditLog(); }).catch(function (err) {
                   console.error(err);
-                  Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+                  env.alert("Request failed: " + (err.message || "see browser console for details"));
                 });
               };
               row.appendChild(retryBtn);
@@ -932,20 +1040,23 @@
             });
           }).catch(function (err) {
             console.error(err);
-            Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+            env.alert("Request failed: " + (err.message || "see browser console for details"));
           });
         }
 
         var auditLogEntries = []; // newest-first; re-fetched on refreshAuditLog(), paged client-side
 
         function refreshAuditLog() {
+          if (!isAdmin) {
+            return; // audit-log is an admin-only endpoint
+          }
           fetchJson("audit-log").then(function (entries) {
             auditLogEntries = entries.slice().reverse();
             auditLogPage = 1; // a fresh fetch (e.g. right after a delete) should surface the newest entries
             renderAuditLogPage();
           }).catch(function (err) {
             console.error(err);
-            Dashboard.alert("Request failed: " + (err.message || "see browser console for details"));
+            env.alert("Request failed: " + (err.message || "see browser console for details"));
           });
         }
 
@@ -957,7 +1068,7 @@
           var start = (auditLogPage - 1) * AUDIT_LOG_PAGE_SIZE;
           auditLogEntries.slice(start, start + AUDIT_LOG_PAGE_SIZE).forEach(function (entry) {
             var row = document.createElement("div");
-            row.textContent = formatTimestamp(entry.TimestampUtc) + " — " + entry.ItemDisplayName + " — " + entry.Action + " — " + entry.Outcome;
+            row.textContent = formatTimestamp(entry.TimestampUtc) + " — " + entry.ItemDisplayName + " — " + entry.Action + " — " + entry.Outcome + (entry.PerformedBy ? " — by " + entry.PerformedBy : "");
             list.appendChild(row);
           });
           renderPaginationControls("AuditLog", auditLogPage, AUDIT_LOG_PAGE_SIZE, auditLogEntries.length);
@@ -977,16 +1088,57 @@
           });
         }
 
+        function initPage() {
+          if (!env.hasSession) {
+            // Standalone open without a Jellyfin web login in this browser — there is no token
+            // to authorize anything with, so say so plainly instead of a page full of 401s.
+            var content = document.querySelector("#ArrDeleteSyncManagerPage .content-primary");
+            if (content) {
+              content.innerHTML = "<h1>Delete Manager</h1><p>No Jellyfin session found — log in to Jellyfin in this browser first, then reload this page.</p>";
+            }
+            return;
+          }
+
+          // Resolve admin-ness first: retry-queue/audit-log/followed-series are admin-only
+          // endpoints — a non-admin deleter sees only the delete flow.
+          env.getCurrentUser().then(function (user) {
+            isAdmin = !!(user && user.Policy && user.Policy.IsAdministrator);
+          }).catch(function (err) {
+            console.error(err);
+            isAdmin = false; // fail toward the reduced UI — admin sections would 403 anyway
+          }).then(function () {
+            if (!isAdmin) {
+              ["RetryQueueSection", "AuditLogSection", "FollowedSection"].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el) {
+                  el.style.display = "none";
+                }
+              });
+            }
+            refreshBreakerStatus();
+            refreshRetryQueue();
+            refreshAuditLog();
+            resolveLibraryScope().then(function () {
+              loadMoviesTab();
+              loadTvTab();
+            });
+          });
+        }
+
         document.addEventListener("pageshow", function (e) {
           if (!e.target.id || e.target.id !== "ArrDeleteSyncManagerPage") return;
-          refreshBreakerStatus();
-          refreshRetryQueue();
-          refreshAuditLog();
-          resolveLibraryScope().then(function () {
-            loadMoviesTab();
-            loadTvTab();
-          });
+          initPage();
         });
+
+        // Standalone mode (served at /ArrDeleteSync/ui): no jellyfin-web viewManager, so
+        // pageshow never targets the page element — initialize on DOM ready instead.
+        if (!window.ApiClient) {
+          if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", initPage);
+          } else {
+            initPage();
+          }
+        }
 
         document.addEventListener("input", function (e) {
           if (e.target.id === "MoviesFilter") {

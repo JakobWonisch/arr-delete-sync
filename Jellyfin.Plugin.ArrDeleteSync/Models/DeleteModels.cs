@@ -5,6 +5,12 @@ public class DeleteRequest
     public required Guid JellyfinItemId { get; set; }
     public required DeleteGranularity Granularity { get; set; }
     public bool Force { get; set; }
+
+    // Server-side attribution only: populated by the controller from the authenticated user's
+    // claims (never trusted from the client — JsonIgnore drops any spoofed value on the wire)
+    // so the audit log can record WHO deleted once non-admins can delete.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PerformedBy { get; set; }
 }
 
 public class DeleteOutcome

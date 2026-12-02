@@ -18,14 +18,14 @@ When you delete a movie or TV show from Jellyfin, **ArrDeleteSync** coordinates 
 - **Comprehensive validation** — Checks file boundaries (e.g., won't delete an episode file that contains multiple episodes), verifies arr tracking before proceeding
 - **Audit log** — Full history of all delete actions with 15-day retention; searchable via the UI
 - **Secure API keys** — Keys are encrypted and never stored in plaintext on disk
-- **Admin-only access** — All operations require Jellyfin admin elevation
+- **Access control** — Admin-only by default; optionally open deletion to any user whose Jellyfin account has media-deletion rights, enforced per item with Jellyfin's own `CanDelete` rules (including per-library restrictions). Retry queue, audit log, and settings stay admin-only either way
 - **Library exclusion** — Hide curated/proxy libraries (e.g. a Discover-style bridge library with no real files) from the Delete Manager, enforced server-side as well as in the UI
 
 ## How It Works
 
 ### Deletion Flow
 
-1. **Admin initiates delete** from Jellyfin (via dashboard or client)
+1. **User initiates delete** — an admin from the dashboard's Delete Manager page, or (if enabled in settings) any user with deletion rights via `/ArrDeleteSync/ui`
 2. **Provider ID resolution** — Plugin looks up the item's TVDB/TMDB ID
 3. **Arr verification** — Queries Radarr/Sonarr to confirm the item is tracked and verify file boundaries
 4. **File deletion** — If tracked, arr deletes the file from disk (arr owns the filesystem)
@@ -71,6 +71,7 @@ Navigate to **Dashboard → Plugins → ArrDeleteSync Settings** to configure:
 | **Circuit Breaker Window (minutes)** | 15 | Time window for consecutive failure tracking |
 | **Audit Log Retention (days)** | 15 | How long to keep deletion audit logs |
 | **Excluded Libraries** | (empty) | Comma-separated library names (e.g. `Discover`) to hide from the Delete Manager's Movies/TV lists — also rejected server-side if a delete is requested for one of their items directly |
+| **Allow non-admin deletion** | off | When enabled, any user with Jellyfin's "Allow media deletion" permission can delete through the plugin at `/ArrDeleteSync/ui`. Per-library restrictions (Dashboard → Users → "Allow media deletion from") are honored — the plugin applies the same `CanDelete` check Jellyfin's own delete endpoint does |
 
 **API key security:** Keys are encrypted using Jellyfin's data protection API and never stored in plaintext. The encryption keyring is kept separate from the configuration file for additional security.
 
@@ -118,6 +119,14 @@ Before trusting the plugin with real deletions:
 ## UI
 
 Both pages are in the Jellyfin **admin dashboard** (`/web/#/dashboard`), not the user-facing media interface. They appear in the server sidebar under the plugin's menu entries and are only visible to admin accounts.
+
+**Non-admin deleters:** jellyfin-web routes all plugin pages through its admin-only dashboard app, so users can't reach the Delete Manager through the dashboard. With **Allow non-admin deletion** enabled, they use the standalone page instead:
+
+```
+http://<your-jellyfin>/ArrDeleteSync/ui
+```
+
+It renders the same Delete Manager minus the admin-only sections (retry queue, audit log, followed-series) and authenticates with the browser's existing Jellyfin session — a user just logs into Jellyfin normally, then opens the URL. Each item is checked against their own Jellyfin deletion permissions (including per-library restrictions) before anything runs; users without delete rights get 403s.
 
 ### Settings Page
 

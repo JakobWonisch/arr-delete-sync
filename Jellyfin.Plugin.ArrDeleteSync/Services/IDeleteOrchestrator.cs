@@ -11,7 +11,7 @@ public interface IDeleteOrchestrator
     Task<DeleteOutcome> ExecuteDeleteAsync(DeleteRequest request);
     Task<bool> ProcessRetryEntryAsync(RetryQueueEntry entry);
     Task<IReadOnlyList<SeriesImpact>> GetSeriesImpactAsync(IReadOnlyList<DeleteRequest> requests);
-    Task<bool> KeepFollowingAsync(Guid seriesItemId);
+    Task<bool> KeepFollowingAsync(Guid seriesItemId, string? performedBy = null);
     Task<IReadOnlyList<FollowedSeries>> GetFollowedEmptySeriesAsync();
     Task<StopFollowingOutcome> StopFollowingAsync(int arrSeriesId);
 }

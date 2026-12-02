@@ -16,6 +16,7 @@ namespace Jellyfin.Plugin.ArrDeleteSync.Tests;
 // a temp directory (for the DataProtectionProvider key ring) with IApplicationPaths and
 // IXmlSerializer mocked, mirroring the throwaway probe the original implementer used to
 // verify this behavior (see Plugin.cs's UpdateConfiguration doc comment).
+[Collection("PluginInstance")]
 public class PluginTests
 {
     private static Plugin CreatePlugin(out string dataPath)

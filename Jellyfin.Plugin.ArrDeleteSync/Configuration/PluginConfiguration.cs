@@ -30,4 +30,12 @@ public class PluginConfiguration : BasePluginConfiguration
     // Movies/TV lists and server-side delete requests. Empty by default -- no exclusions until an
     // admin configures one.
     public string ExcludedLibraryNames { get; set; } = string.Empty;
+
+    // When false (default), only Jellyfin admins may use the plugin's delete endpoints. When true,
+    // any authenticated user whose own permissions allow deleting a given item (Jellyfin's
+    // EnableContentDeletion flag, optionally restricted per library via
+    // EnableContentDeletionFromFolders — enforced per item via BaseItem.CanDelete) may delete
+    // through the plugin. Admin-only surfaces (retry queue, audit log, followed-series,
+    // stop-following, connection test, breaker reset) stay elevation-gated either way.
+    public bool AllowNonAdminDeletion { get; set; } = false;
 }

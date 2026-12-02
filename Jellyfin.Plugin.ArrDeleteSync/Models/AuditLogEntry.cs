@@ -12,4 +12,5 @@ public class AuditLogEntry
     public string? ErrorDetail { get; set; }
     public bool RequiresManualFileCleanup { get; set; }
     public string? FilePath { get; set; }
+    public string? PerformedBy { get; set; } // username of the user who initiated the action; null for system-initiated steps (retries, task)
 }

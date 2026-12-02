@@ -241,7 +241,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
 
     // Admin left "remove the whole series" unticked for a series the delete leaves with nothing
     // monitored: switch Sonarr to monitor it and its new seasons, and record that in the Audit Log.
-    public async Task<bool> KeepFollowingAsync(Guid seriesItemId)
+    public async Task<bool> KeepFollowingAsync(Guid seriesItemId, string? performedBy = null)
     {
         var item = _itemAccessor.GetItem(seriesItemId);
         var tvdbId = item?.TvdbId ?? item?.SeriesTvdbId;
@@ -254,13 +254,13 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
         var lookup = await client.FindByProviderIdAsync("tvdbId", tvdbId!, isSeries: true);
         if (lookup.State != ArrTrackingState.Tracked || lookup.InternalId == null)
         {
-            await LogAsync(seriesItemId, item.Name, DeleteGranularity.Series, "FollowNewSeasons", "Failed", "Series not found in Sonarr", false, null);
+            await LogAsync(seriesItemId, item.Name, DeleteGranularity.Series, "FollowNewSeasons", "Failed", "Series not found in Sonarr", false, null, performedBy);
             return false;
         }
 
         var ok = await client.SetFollowNewSeasonsAsync(lookup.InternalId.Value);
         await LogAsync(seriesItemId, item.Name, DeleteGranularity.Series, "FollowNewSeasons", ok ? "Success" : "Failed",
-            ok ? null : "Sonarr rejected the update to monitor new seasons", false, null);
+            ok ? null : "Sonarr rejected the update to monitor new seasons", false, null, performedBy);
         return ok;
     }
 
@@ -445,7 +445,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
 
         if (_circuitBreaker.IsTripped)
         {
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Circuit breaker is tripped", false, null);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Circuit breaker is tripped", false, null, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "Circuit breaker is tripped — repeated failures detected. An admin must manually reset it." };
         }
 
@@ -458,7 +458,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
             var libraryName = _itemAccessor.GetLibraryName(request.JellyfinItemId);
             if (libraryName != null && _excludedLibraryNames.Contains(libraryName, StringComparer.OrdinalIgnoreCase))
             {
-                await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Item belongs to an excluded library", false, null);
+                await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Item belongs to an excluded library", false, null, request.PerformedBy);
                 return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = $"This item is in the excluded library \"{libraryName}\" and can't be deleted through ArrDeleteSync." };
             }
         }
@@ -467,13 +467,13 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
 
         if (!resolution.HasUsableProviderId && !request.Force)
         {
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "No usable provider ID; force flag required", false, null);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "No usable provider ID; force flag required", false, null, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "This item isn't identified (no usable provider ID). Use force-delete to remove it — arr won't be touched, and the file will remain on disk (see the untracked-content limitation)." };
         }
 
         if (request.Granularity == DeleteGranularity.Season && itemInfo != null && !itemInfo.HasPhysicalPath)
         {
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Virtual season, no physical layout", false, null);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Virtual season, no physical layout", false, null, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "Season-level delete isn't available for this show's layout (no physical per-season folder)." };
         }
 
@@ -482,13 +482,13 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
         // (or worse, fall through with a null season number toward the arr-delete switch below).
         if (request.Granularity == DeleteGranularity.Season && itemInfo?.SeasonNumber == null)
         {
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Could not determine season number for this item", false, null);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Could not determine season number for this item", false, null, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "Could not determine this item's season number — blocking rather than risk deleting the wrong content." };
         }
 
         if (request.Granularity == DeleteGranularity.Episode && (itemInfo?.SeasonNumber == null || itemInfo?.EpisodeNumber == null))
         {
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Could not determine season/episode number for this item", false, null);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Could not determine season/episode number for this item", false, null, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "Could not determine this item's season/episode number — blocking rather than risk deleting the wrong content." };
         }
 
@@ -496,7 +496,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
         {
             if (resolution.State != ArrTrackingState.Tracked)
             {
-                await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Episode-level delete requires arr tracking to verify file boundary", false, null);
+                await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Episode-level delete requires arr tracking to verify file boundary", false, null, request.PerformedBy);
                 return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "Episode-level delete requires arr tracking to verify file boundary; use series/season-level or force-delete for untracked content." };
             }
 
@@ -505,13 +505,13 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
                 var coverageCount = await _arrClientFactory.GetClient(true).GetEpisodeFileCoverageCountAsync(resolution.ArrInternalId.Value, itemInfo.SeasonNumber.Value, itemInfo.EpisodeNumber.Value);
                 if (coverageCount <= 0)
                 {
-                    await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Could not verify episode file layout", false, null);
+                    await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", "Could not verify episode file layout", false, null, request.PerformedBy);
                     return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = "Could not verify this episode's file layout (arr lookup failed) — blocking conservatively. Try again or verify manually before force-deleting." };
                 }
 
                 if (coverageCount > 1)
                 {
-                    await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", $"File covers {coverageCount} episodes", false, null);
+                    await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "Blocked", "Failed", $"File covers {coverageCount} episodes", false, null, request.PerformedBy);
                     return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, BlockedReason = $"This file also contains {coverageCount - 1} other episode(s) — not supported at single-episode granularity." };
                 }
             }
@@ -525,7 +525,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
             var pendingEntry = MakeRetryEntry(request.JellyfinItemId, itemName, request.Granularity, resolution, indeterminateError, seasonNumber: itemInfo?.SeasonNumber, episodeNumber: itemInfo?.EpisodeNumber);
             await _retryQueueStore.UpsertAsync(pendingEntry);
             _circuitBreaker.RecordFailure();
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", "Partial", indeterminateError, false, null);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", "Partial", indeterminateError, false, null, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, QueuedForRetry = true, CircuitBreakerTripped = _circuitBreaker.IsTripped };
         }
 
@@ -545,7 +545,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
                 var entry = MakeRetryEntry(request.JellyfinItemId, itemName, request.Granularity, resolution, arrDeleteError, arrStatus: DeleteStepStatus.Failed, seasonNumber: itemInfo?.SeasonNumber, episodeNumber: itemInfo?.EpisodeNumber);
                 await _retryQueueStore.UpsertAsync(entry);
                 _circuitBreaker.RecordFailure();
-                await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", "Partial", arrDeleteError, false, null);
+                await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", "Partial", arrDeleteError, false, null, request.PerformedBy);
                 return new DeleteOutcome { ArrDeleted = false, JellyfinCleanedUp = false, SeerrUpdated = false, QueuedForRetry = true, CircuitBreakerTripped = _circuitBreaker.IsTripped };
             }
         }
@@ -582,7 +582,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
                 episodeNumber: itemInfo?.EpisodeNumber);
             await _retryQueueStore.UpsertAsync(entry);
             _circuitBreaker.RecordFailure();
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", isStructural ? "Failed" : "Partial", entry.LastError, requiresManualFileCleanup, filePath);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", isStructural ? "Failed" : "Partial", entry.LastError, requiresManualFileCleanup, filePath, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = arrDeleted, JellyfinCleanedUp = false, SeerrUpdated = false, QueuedForRetry = !isStructural, RequiresManualFileCleanup = requiresManualFileCleanup, FilePath = filePath, CircuitBreakerTripped = _circuitBreaker.IsTripped };
         }
 
@@ -611,11 +611,11 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
                 episodeNumber: itemInfo?.EpisodeNumber);
             await _retryQueueStore.UpsertAsync(entry);
             _circuitBreaker.RecordFailure();
-            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", "Partial", seerrError, requiresManualFileCleanup, filePath);
+            await LogAsync(request.JellyfinItemId, itemName, request.Granularity, "SyncedDelete", "Partial", seerrError, requiresManualFileCleanup, filePath, request.PerformedBy);
             return new DeleteOutcome { ArrDeleted = arrDeleted, JellyfinCleanedUp = true, SeerrUpdated = false, QueuedForRetry = true, RequiresManualFileCleanup = requiresManualFileCleanup, FilePath = filePath, CircuitBreakerTripped = _circuitBreaker.IsTripped };
         }
 
-        await LogAsync(request.JellyfinItemId, itemName, request.Granularity, request.Force ? "Forced" : (isUntracked ? "JellyfinCatalogOnly" : "SyncedDelete"), "Success", null, requiresManualFileCleanup, filePath);
+        await LogAsync(request.JellyfinItemId, itemName, request.Granularity, request.Force ? "Forced" : (isUntracked ? "JellyfinCatalogOnly" : "SyncedDelete"), "Success", null, requiresManualFileCleanup, filePath, request.PerformedBy);
         return new DeleteOutcome { ArrDeleted = arrDeleted, JellyfinCleanedUp = true, SeerrUpdated = seerrUpdated, RequiresManualFileCleanup = requiresManualFileCleanup, FilePath = filePath };
     }
 
@@ -783,7 +783,7 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
         return fullyResolved;
     }
 
-    private async Task LogAsync(Guid itemId, string itemName, DeleteGranularity granularity, string action, string outcome, string? error, bool requiresManualFileCleanup, string? filePath)
+    private async Task LogAsync(Guid itemId, string itemName, DeleteGranularity granularity, string action, string outcome, string? error, bool requiresManualFileCleanup, string? filePath, string? performedBy = null)
     {
         await _auditLogStore.AppendAsync(new AuditLogEntry
         {
@@ -796,7 +796,8 @@ public partial class DeleteOrchestrator : IDeleteOrchestrator
             Outcome = outcome,
             ErrorDetail = error,
             RequiresManualFileCleanup = requiresManualFileCleanup,
-            FilePath = filePath
+            FilePath = filePath,
+            PerformedBy = performedBy
         });
     }
 
